@@ -1,3 +1,81 @@
+/** 剥掉整体配对的外层括号 */
+function stripParens(expr: string): string {
+  let t = expr.trim();
+  while (t.startsWith("(") && t.endsWith(")")) {
+    let depth = 0;
+    let closed = true;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] === "(") depth++;
+      else if (t[i] === ")") {
+        depth--;
+        if (depth === 0 && i < t.length - 1) { closed = false; break; }
+      }
+    }
+    if (!closed) break;
+    t = t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+function topLevelChar(t: string, ch: string): number {
+  let depth = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (depth === 0 && c === ch) return i;
+  }
+  return -1;
+}
+
+function pairedColon(t: string, q: number): number {
+  let qDepth = 1;
+  for (let i = q + 1; i < t.length; i++) {
+    const c = t[i];
+    if (c === "?") qDepth++;
+    else if (c === ":") { qDepth--; if (qDepth === 0) return i; }
+  }
+  return -1;
+}
+
+/** 路径取值：a.b.c 逐层只读 */
+function resolvePath(scope: Record<string, unknown>, path: string): unknown {
+  const parts = path.split(".");
+  let cur: unknown = scope[parts[0]];
+  for (let i = 1; i < parts.length; i++) {
+    if (cur == null) return undefined;
+    cur = (cur as Record<string, unknown>)[parts[i]];
+  }
+  return cur;
+}
+
+function resolveOperand(raw: string, scope: Record<string, unknown>): unknown {
+  const t = raw.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1);
+  }
+  if (t === "true") return true;
+  if (t === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  if (/^[\w.]+$/.test(t)) return resolvePath(scope, t);
+  return t;
+}
+
+/** 受限表达式求值：嵌套三元 + 成员访问路径；不支持调用/运算/拼接 */
+function evalNode(expr: string, scope: Record<string, unknown>): unknown {
+  const t = stripParens(expr);
+  const q = topLevelChar(t, "?");
+  if (q >= 0) {
+    const cond = evalNode(t.slice(0, q), scope);
+    const colon = pairedColon(t, q);
+    if (colon < 0) return t;
+    return Boolean(cond)
+      ? evalNode(t.slice(q + 1, colon), scope)
+      : evalNode(t.slice(colon + 1), scope);
+  }
+  return resolveOperand(t, scope);
+}
+
 export interface MountCtx {
   state: Record<string, unknown>;
   setState: (partial: Record<string, unknown>) => void;
@@ -7,6 +85,8 @@ export interface IslandBinding {
   index: number;
   attr: string;
   prop: string;
+  /** 对象条件类映射：类名 -> 作用域变量名；存在时优先于 prop 字符串类 */
+  classMap?: Record<string, string>;
 }
 
 export interface StructureBlockDef {
@@ -90,7 +170,7 @@ function applyInterpolate(root: HTMLElement, scope: Record<string, unknown>, ins
     }
   }
   for (const { node, template } of inst.textNodes) {
-    node.textContent = template.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => String(scope[k] ?? ""));
+    node.textContent = template.replace(/\{\{\s*([\s\S]+?)\s*\}\}/g, (_, expr) => String(evalNode(expr, scope) ?? ""));
   }
 }
 
@@ -115,11 +195,18 @@ function applyBindings(root: HTMLElement, inst: IslandInstance, scope: Record<st
         ? root
         : root.querySelector(`[data-mist-bind="${b.index}"]`);
     if (!target) continue;
-    const val = scope[b.prop];
+    const val = evalNode(b.prop, scope);
     if (b.attr === "class") {
       const prev = inst.boundClasses[b.index] ?? [];
       for (const c of prev) target.classList.remove(c);
-      const next = typeof val === "string" ? val.trim().split(/\s+/).filter(Boolean) : [];
+      let next: string[];
+      if (b.classMap) {
+        next = Object.entries(b.classMap)
+          .filter(([, v]) => Boolean(resolvePath(scope, v)))
+          .map(([cls]) => cls);
+      } else {
+        next = typeof val === "string" ? val.trim().split(/\s+/).filter(Boolean) : [];
+      }
       next.forEach(c => target.classList.add(c));
       inst.boundClasses[b.index] = next;
       continue;
@@ -139,7 +226,7 @@ function fillFragment(container: DocumentFragment, scope: Record<string, unknown
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let n: Text | null;
   while ((n = walker.nextNode() as Text | null)) {
-    n.textContent = n.textContent!.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => String(scope[k] ?? ""));
+    n.textContent = n.textContent!.replace(/\{\{\s*([\s\S]+?)\s*\}\}/g, (_, expr) => String(evalNode(expr, scope) ?? ""));
   }
 }
 
