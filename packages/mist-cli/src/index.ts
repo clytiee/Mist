@@ -72,7 +72,9 @@ function buildOne(filePath: string, theme: unknown, absOut: string): { warnings:
   const write = (suffix: string, content: string) => {
     if (!content) return;
     const outPath = path.join(absOut, `${baseName}.${suffix}`);
-    fs.writeFileSync(outPath, content, "utf-8");
+    // HTML 片段无 <meta charset>，单独双击打开时浏览器/编辑器可能按本地 ANSI 解码；加 UTF-8 BOM 让其识别编码
+    const body = suffix === "html" ? "\uFEFF" + content : content;
+    fs.writeFileSync(outPath, body, "utf-8");
     console.log(`[Mist] Wrote ${outPath}`);
   };
 
