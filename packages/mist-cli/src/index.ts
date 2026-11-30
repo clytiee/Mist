@@ -8,7 +8,8 @@ import {
   generateAll,
   generateGlobalVars,
   generateTokenCss,
-  collectTokens
+  collectTokens,
+  collectIslandChildren
 } from "@mist/core";
 import { parse as parseToml } from "toml";
 import { Command } from "commander";
@@ -45,7 +46,16 @@ function resolveInputs(inputs: string[]): string[] {
   return files;
 }
 
-function buildOne(filePath: string, theme: unknown, absOut: string): { warnings: string[]; tokens: string[] } {
+interface ManifestEntry {
+  name: string;
+  island: boolean;
+  html: string;
+  js?: string;
+  /** 依赖的 island 子组件名（递归去重），父挂载前需先注册 */
+  children: string[];
+}
+
+function buildOne(filePath: string, theme: unknown, absOut: string): { warnings: string[]; tokens: string[]; entry: ManifestEntry } {
   const source = fs.readFileSync(filePath, "utf-8");
   const ir = parseMist(source);
   validateIR(ir);
@@ -67,7 +77,30 @@ function buildOne(filePath: string, theme: unknown, absOut: string): { warnings:
   write("js", artifacts.js);
   write("d.ts", artifacts.dts);
 
-  return { warnings, tokens };
+  const entry: ManifestEntry = {
+    name: ir.meta.name,
+    island: ir.island,
+    html: `${baseName}.html`,
+    js: ir.island ? `${baseName}.js` : undefined,
+    children: collectIslandChildren(ir, path.dirname(filePath))
+  };
+
+  return { warnings, tokens, entry };
+}
+
+/** island 组件 import 拓扑顺序：子先父后，保证子注册先于父挂载 */
+function topoOrder(entries: ManifestEntry[]): string[] {
+  const byName = new Map(entries.filter(e => e.island).map(e => [e.name, e]));
+  const visited = new Set<string>();
+  const order: string[] = [];
+  const dfs = (name: string): void => {
+    if (visited.has(name)) return;
+    visited.add(name);
+    byName.get(name)?.children.forEach(dfs);
+    order.push(name);
+  };
+  byName.forEach((_, name) => dfs(name));
+  return order;
 }
 
 function buildAll(inputs: string[], themePath: string, absOut: string): number {
@@ -98,11 +131,13 @@ function buildAll(inputs: string[], themePath: string, absOut: string): number {
   const allWarnings: string[] = [];
   const tokenOrder: string[] = [];
   const tokenSet = new Set<string>();
+  const entries: ManifestEntry[] = [];
 
   for (const file of files) {
     try {
-      const { warnings, tokens } = buildOne(file, theme, absOut);
+      const { warnings, tokens, entry } = buildOne(file, theme, absOut);
       allWarnings.push(...warnings);
+      entries.push(entry);
       for (const t of tokens) {
         if (!tokenSet.has(t)) {
           tokenSet.add(t);
@@ -114,6 +149,14 @@ function buildAll(inputs: string[], themePath: string, absOut: string): number {
       console.error(`[Mist] Failed ${path.basename(file)}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+
+  // 组件清单：各组件产物路径 + island 子组件依赖 + 子先父后的引入拓扑顺序
+  const manifest = {
+    components: entries,
+    order: topoOrder(entries)
+  };
+  fs.writeFileSync(path.join(absOut, "manifest.json"), JSON.stringify(manifest, null, 2), "utf-8");
+  console.log("[Mist] Wrote manifest.json");
 
   // token 样式按去重后的顺序合并为一份公共 tokens.css
   const tokenCss = tokenOrder
