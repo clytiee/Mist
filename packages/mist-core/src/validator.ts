@@ -115,7 +115,11 @@ export function validateIR(ir: MistComponentIR): void {
       throw new Error(`[Mist Validate] ${ir.meta.name}: 模板绑定事件，但缺少 script 块`);
     }
     for (const h of usedHandlers) {
-      if (ir.script && !ir.script.includes(`function ${h}`)) {
+      // handler 名来自模板属性，转义正则元字符后按完整声明匹配；
+      // 不再用 includes("function " + h)，否则 clickableExtra 会被当成 click 已定义
+      const escaped = h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const handlerRe = new RegExp(`\\bfunction\\s+${escaped}\\s*\\(`);
+      if (ir.script && !handlerRe.test(ir.script)) {
         throw new Error(`[Mist Validate] ${ir.meta.name}: 模板引用 handler ${h}，script 未定义`);
       }
     }

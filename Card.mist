@@ -9,5 +9,5 @@ meta: {
 
 template:
   <div>
-    <Tag text="{{ heading }}" tone="green" />
+    <Tag text="{{ heading }}" tone="green"></Tag>
   </div>

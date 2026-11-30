@@ -557,10 +557,9 @@ export function generateIslandJs(ir: MistComponentIR, theme: ThemeManifest, base
     syncCode.push(`if (${varName}) Mist.update(${varName}, { ${b.childProp}: props.${b.parentProp} });`);
   }
 
-  // 将用户脚本内的 emit(...) / setState(...) 改写为运行时挂载到 root 的调用
-  const compiledScript = ir.script
-    .replace(/\bemit\(/g, "Mist.emit(root, ")
-    .replace(/\bsetState\(/g, "Mist.setState(root, ");
+  // 用户脚本原样输出：emit/setState 由 mount 内注入的同名局部别名解析。
+  // 不再做全局正则替换——那会误伤 foo.emit()、字符串里的 "emit(" 和注释。
+  const compiledScript = ir.script;
 
   // variant 元信息：baseClass、绑定的 prop 名、可用 variant 列表
   let baseClass = "";
@@ -597,6 +596,8 @@ export function generateIslandJs(ir: MistComponentIR, theme: ThemeManifest, base
   ${metaLines.join(",\n  ")},
   mount(root, props, ctx) {
     const state = ctx.state;
+    const emit = (...args) => Mist.emit(root, ...args);
+    const setState = (partial) => Mist.setState(root, partial);
 ${compiledScript}
     ${eventAttachCode.join("\n    ")}
     ${syncCode.join("\n    ")}

@@ -44,12 +44,18 @@ export function splitBlocks(source: string): RawBlocks {
       blocks[name] = m[1];
       remaining = remaining.slice(m[0].length).trimStart();
     } else {
-      const nextPrefix = BLOCK_NAMES.find(n => n !== name && remaining.includes(`${n}:`));
+      // script / template：下一个块名必须顶格出现（块名顶格、内容缩进是 .mist 的约定），
+      // 否则脚本里的 "template:" 字符串或缩进行会把当前块误切断
+      let next: { name: BlockName; index: number } | null = null;
+      for (const n of BLOCK_NAMES) {
+        if (n === name) continue;
+        const m = new RegExp(`^${n}:`, "m").exec(remaining);
+        if (m && (next === null || m.index < next.index)) next = { name: n, index: m.index };
+      }
       let body: string;
-      if (nextPrefix) {
-        const pos = remaining.indexOf(`${nextPrefix}:`);
-        body = remaining.slice(0, pos).trim();
-        remaining = remaining.slice(pos).trimStart();
+      if (next) {
+        body = remaining.slice(0, next.index).trim();
+        remaining = remaining.slice(next.index).trimStart();
       } else {
         body = remaining.trim();
         remaining = "";
@@ -168,8 +174,51 @@ function parseStyle(raw: string): StyleBlock | null {
   return { token, variant };
 }
 
+/** 扫描模板源码，找出自闭合的组件标签（htmlparser2 不会自动闭合自定义标签，会吞掉后续兄弟节点） */
+function detectSelfClosingComponents(raw: string, importNames: Set<string>): string[] {
+  const found = new Set<string>();
+  let i = 0;
+  while (i < raw.length) {
+    const lt = raw.indexOf("<", i);
+    if (lt < 0) break;
+    if (raw.startsWith("<!--", lt)) {
+      const end = raw.indexOf("-->", lt + 4);
+      i = end < 0 ? raw.length : end + 3;
+      continue;
+    }
+    let j = lt + 1;
+    let quote: string | null = null;
+    while (j < raw.length) {
+      const c = raw[j];
+      if (quote) {
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === ">") {
+        break;
+      }
+      j++;
+    }
+    if (j >= raw.length) break;
+    const inner = raw.slice(lt + 1, j);
+    if (!inner.startsWith("/") && !inner.startsWith("!")) {
+      const nameMatch = /^([A-Za-z][\w.-]*)/.exec(inner);
+      if (nameMatch && importNames.has(nameMatch[1]) && /\/\s*$/.test(inner)) {
+        found.add(nameMatch[1]);
+      }
+    }
+    i = j + 1;
+  }
+  return [...found];
+}
+
 function parseTemplate(raw: string | null, importNames: Set<string>): TemplateNode | null {
   if (!raw) return null;
+  const selfClosing = detectSelfClosingComponents(raw, importNames);
+  if (selfClosing.length > 0) {
+    const names = selfClosing.map(n => `<${n} />`).join("、");
+    throw new Error(`[Mist Template] 组件标签 ${names} 不能自闭合：自定义标签不会被 htmlparser2 自动闭合，会导致后续兄弟节点被吞进子组件而静默丢失。请写成 <${selfClosing[0]}></${selfClosing[0]}>。`);
+  }
   let root: TemplateNode | null = null;
   const stack: ElementNode[] = [];
 

@@ -18,7 +18,7 @@ script:
 template:
   <div>
     <span>{{ title }}</span>
-    <Button :label="{{ label }}" @click="onChildClick" />
+    <Button :label="{{ label }}" @click="onChildClick"></Button>
   </div>
 
 island: true
