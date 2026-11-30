@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   parseMist,
   validateIR,
@@ -51,6 +52,8 @@ interface ManifestEntry {
   island: boolean;
   html: string;
   js?: string;
+  /** 骨架 HTML 片段（含 data-mist-island 标记与初始 props），供整页组装注入 */
+  markup: string;
   /** 依赖的 island 子组件名（递归去重），父挂载前需先注册 */
   children: string[];
 }
@@ -82,6 +85,7 @@ function buildOne(filePath: string, theme: unknown, absOut: string): { warnings:
     island: ir.island,
     html: `${baseName}.html`,
     js: ir.island ? `${baseName}.js` : undefined,
+    markup: artifacts.html,
     children: collectIslandChildren(ir, path.dirname(filePath))
   };
 
@@ -103,7 +107,61 @@ function topoOrder(entries: ManifestEntry[]): string[] {
   return order;
 }
 
-function buildAll(inputs: string[], themePath: string, absOut: string): number {
+/** 收集根组件递归闭包内的全部 island 子组件名 */
+function closureIslands(rootName: string, byName: Map<string, ManifestEntry>): Set<string> {
+  const acc = new Set<string>();
+  const dfs = (name: string): void => {
+    const e = byName.get(name);
+    if (!e || !e.island || acc.has(name)) return;
+    acc.add(name);
+    e.children.forEach(dfs);
+  };
+  dfs(rootName);
+  return acc;
+}
+
+/** 把运行时产物拷进输出目录，让组装页自洽引用 ./runtime.js */
+function copyRuntime(absOut: string): void {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const runtimeSrc = path.resolve(here, "../../mist-runtime/dist/index.js");
+  if (fs.existsSync(runtimeSrc)) {
+    fs.copyFileSync(runtimeSrc, path.join(absOut, "runtime.js"));
+    console.log("[Mist] Wrote runtime.js");
+  } else {
+    console.warn("[Mist Warn] 未找到 mist-runtime 产物，组装页将无法水合");
+  }
+}
+
+/** 组装整页 HTML：引公共 CSS，按拓扑序动态引入 runtime 与 island JS，注入根组件骨架后水合 */
+function assembleHtml(title: string, roots: ManifestEntry[], islandOrder: string[]): string {
+  const sections = roots
+    .map(e => `  <section class="mist-root" data-mist-root="${e.name}">\n${e.markup}\n  </section>`)
+    .join("\n");
+  const imports = [
+    'await import("./runtime.js");',
+    ...islandOrder.map(n => `await import("./${n}.js");`)
+  ].join("\n    ");
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${title}</title>
+<link rel="stylesheet" href="./base.css" />
+<link rel="stylesheet" href="./tokens.css" />
+</head>
+<body>
+${sections}
+<script type="module">
+    ${imports}
+    Mist.hydrate();
+</script>
+</body>
+</html>
+`;
+}
+
+function buildAll(inputs: string[], themePath: string, absOut: string, entryName?: string): number {
   const themeRaw = fs.readFileSync(themePath, "utf-8");
   const theme = parseToml(themeRaw);
 
@@ -168,6 +226,33 @@ function buildAll(inputs: string[], themePath: string, absOut: string): number {
     console.log("[Mist] Wrote tokens.css");
   }
 
+  // 组装整页：runtime 拷入产物目录，默认平铺全部组件为预览页；--entry 另出单根页
+  copyRuntime(absOut);
+  const byName = new Map(entries.map(e => [e.name, e]));
+  fs.writeFileSync(
+    path.join(absOut, "index.html"),
+    assembleHtml("Mist Preview", entries, manifest.order),
+    "utf-8"
+  );
+  console.log("[Mist] Wrote index.html");
+
+  if (entryName) {
+    const root = byName.get(entryName);
+    if (!root) {
+      console.error(`[Mist] entry 组件 "${entryName}" 未找到`);
+      failed++;
+    } else {
+      const closure = closureIslands(entryName, byName);
+      const entryOrder = manifest.order.filter(n => closure.has(n));
+      fs.writeFileSync(
+        path.join(absOut, `entry-${entryName}.html`),
+        assembleHtml(`Mist · ${entryName}`, [root], entryOrder),
+        "utf-8"
+      );
+      console.log(`[Mist] Wrote entry-${entryName}.html`);
+    }
+  }
+
   for (const w of allWarnings) console.warn(w);
 
   if (failed > 0) {
@@ -178,7 +263,7 @@ function buildAll(inputs: string[], themePath: string, absOut: string): number {
   return 0;
 }
 
-function watch(inputs: string[], themePath: string, absOut: string): void {
+function watch(inputs: string[], themePath: string, absOut: string, entryName?: string): void {
   // 收集需要监听的目录：各输入文件父目录 + theme 父目录
   const dirs = new Set<string>();
   for (const input of inputs) {
@@ -197,7 +282,7 @@ function watch(inputs: string[], themePath: string, absOut: string): void {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       console.log("\n[Mist] Change detected, rebuilding…");
-      buildAll(inputs, themePath, absOut);
+      buildAll(inputs, themePath, absOut, entryName);
     }, 200);
   };
 
@@ -222,7 +307,8 @@ program
   .option("--theme <themePath>", "path to theme.toml", "./theme.toml")
   .option("--out <outDir>", "output directory", "./dist")
   .option("--watch", "watch source and theme for changes", false)
-  .action((inputs: string[], opts: { theme: string; out: string; watch: boolean }) => {
+  .option("--entry <name>", "只组装指定根组件的单页（其余组件仍参与编译）")
+  .action((inputs: string[], opts: { theme: string; out: string; watch: boolean; entry?: string }) => {
     const absTheme = path.resolve(opts.theme);
     const absOut = path.resolve(opts.out);
 
@@ -232,9 +318,9 @@ program
     }
 
     if (opts.watch) {
-      watch(inputs, absTheme, absOut);
+      watch(inputs, absTheme, absOut, opts.entry);
     } else {
-      const code = buildAll(inputs, absTheme, absOut);
+      const code = buildAll(inputs, absTheme, absOut, opts.entry);
       process.exit(code);
     }
   });
