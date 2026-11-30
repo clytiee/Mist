@@ -4,7 +4,7 @@ meta: {
   props: {},
   state: {
     show: boolean = true,
-    items: string[] = ["苹果", "香蕉", "橙子"]
+    items: object[] = [{label:"苹果", done:false}, {label:"香蕉", done:true}, {label:"橙子", done:false}]
   }
 }
 
@@ -17,7 +17,7 @@ script:
     setState({ show: !state.show });
   }
   function add() {
-    setState({ items: [...state.items, "新增" + (state.items.length + 1)] });
+    setState({ items: [...state.items, { label: "新增" + (state.items.length + 1), done: false }] });
   }
   function remove() {
     setState({ items: state.items.slice(0, -1) });
@@ -30,7 +30,7 @@ template:
     <button @click="remove">移除末项</button>
     <p @if="show">列表已展示</p>
     <ul>
-      <li @each="item in items" class="item">{{ item }}</li>
+      <li @each="item in items" class="item">{{ item.label }}</li>
     </ul>
   </div>
 

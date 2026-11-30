@@ -5,7 +5,8 @@ meta: {
   state: {
     count: number = 0,
     disabled: boolean = false,
-    cls: string = ""
+    danger: boolean = false,
+    warn: boolean = false
   }
 }
 
@@ -16,13 +17,15 @@ style: {
 script:
   function inc() {
     const next = state.count + 1;
+    const warn = next >= 2;
     const over = next >= 3;
-    setState({ count: next, disabled: over, cls: over ? "danger" : "" });
+    setState({ count: next, disabled: over, danger: over, warn: warn });
   }
 
 template:
   <button @click="inc" :disabled="disabled">
-    <span :class="cls">点击次数：{{ count }}</span>
+    <span :class="{ danger: disabled }">点击次数：{{ count }}</span>
+    <span class="status">{{ danger ? "已满" : warn ? "临界" : "进行中" }}</span>
   </button>
 
 island: true
