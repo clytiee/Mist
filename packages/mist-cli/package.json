@@ -1,0 +1,17 @@
+{
+  "name": "@mist/cli",
+  "version": "0.1.0-alpha",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "mist": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@mist/core": "workspace:*",
+    "commander": "^12.1.0",
+    "toml": "^3.0.0"
+  }
+}

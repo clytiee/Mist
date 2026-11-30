@@ -1,0 +1,10 @@
+{
+  "name": "@mist/runtime",
+  "version": "0.1.0-alpha",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc"
+  }
+}

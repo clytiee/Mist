@@ -1,0 +1,43 @@
+[global.color]
+primary = "#2563eb"
+danger = "#dc2626"
+
+[token.button]
+baseClass = "mist-button"
+
+[token.button.common]
+padding = "8px 16px"
+border-radius = "6px"
+font-size = "14px"
+border = "none"
+cursor = "pointer"
+
+[token.button.variant.primary]
+background = "var(--color-primary)"
+color = "#ffffff"
+
+[token.button.variant.ghost]
+background = "transparent"
+color = "var(--color-primary)"
+
+[token.button.variant.outline]
+border = "1px solid var(--color-primary)"
+color = "var(--color-primary)"
+background = "transparent"
+
+[token.tag]
+baseClass = "mist-tag"
+
+[token.tag.common]
+padding = "2px 10px"
+border-radius = "4px"
+font-size = "12px"
+display = "inline-block"
+
+[token.tag.variant.blue]
+background = "#eff6ff"
+color = "#2563eb"
+
+[token.tag.variant.green]
+background = "#f0fdf4"
+color = "#16a34a"
