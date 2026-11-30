@@ -120,27 +120,59 @@ function closureIslands(rootName: string, byName: Map<string, ManifestEntry>): S
   return acc;
 }
 
-/** 把运行时产物拷进输出目录，让组装页自洽引用 ./runtime.js */
-function copyRuntime(absOut: string): void {
+/** 定位 runtime 编译产物源码路径 */
+function runtimeSourcePath(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const runtimeSrc = path.resolve(here, "../../mist-runtime/dist/index.js");
-  if (fs.existsSync(runtimeSrc)) {
-    fs.copyFileSync(runtimeSrc, path.join(absOut, "runtime.js"));
+  return path.resolve(here, "../../mist-runtime/dist/index.js");
+}
+
+/** 把运行时产物拷进输出目录，供单文件调试与旧页引用 */
+function copyRuntime(absOut: string): void {
+  const src = runtimeSourcePath();
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, path.join(absOut, "runtime.js"));
     console.log("[Mist] Wrote runtime.js");
   } else {
     console.warn("[Mist Warn] 未找到 mist-runtime 产物，组装页将无法水合");
   }
 }
 
-/** 组装整页 HTML：引公共 CSS，按拓扑序动态引入 runtime 与 island JS，注入根组件骨架后水合 */
-function assembleHtml(title: string, roots: ManifestEntry[], islandOrder: string[]): string {
+/** 剥离 ESM export 关键字：合并进单文件后同作用域互调，无需导出 */
+function stripExports(js: string): string {
+  return js.replace(/^export\s+/gm, "");
+}
+
+/** 剥离 island 顶部对子组件的相对 import：同 bundle 内已按拓扑序注册 */
+function stripChildImports(js: string): string {
+  return js.replace(/^\s*import\s+["']\.\/[^"']+["'];\s*$/gm, "");
+}
+
+/**
+ * 把 runtime 与指定 island 按拓扑序合并为单个 bundle。
+ * 本轮为零依赖文本拼接；预留打包器（esbuild 等）替换点：后续可在此改为正经 ESM 打包与压缩。
+ */
+function buildBundle(islandNames: string[], absOut: string, outName: string): void {
+  const src = runtimeSourcePath();
+  if (!fs.existsSync(src)) {
+    console.warn("[Mist Warn] 未找到 mist-runtime 产物，跳过 bundle 打包");
+    return;
+  }
+  const parts: string[] = [stripExports(fs.readFileSync(src, "utf-8"))];
+  for (const name of islandNames) {
+    const islandJs = path.join(absOut, `${name}.js`);
+    if (fs.existsSync(islandJs)) {
+      parts.push(stripChildImports(fs.readFileSync(islandJs, "utf-8")));
+    }
+  }
+  fs.writeFileSync(path.join(absOut, outName), parts.join("\n\n"), "utf-8");
+  console.log(`[Mist] Wrote ${outName}`);
+}
+
+/** 组装整页 HTML：引公共 CSS，单 bundle 引入 runtime 与 island 注册，注入骨架后水合 */
+function assembleHtml(title: string, roots: ManifestEntry[], bundleFile: string): string {
   const sections = roots
     .map(e => `  <section class="mist-root" data-mist-root="${e.name}">\n${e.markup}\n  </section>`)
     .join("\n");
-  const imports = [
-    'await import("./runtime.js");',
-    ...islandOrder.map(n => `await import("./${n}.js");`)
-  ].join("\n    ");
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -153,7 +185,7 @@ function assembleHtml(title: string, roots: ManifestEntry[], islandOrder: string
 <body>
 ${sections}
 <script type="module">
-    ${imports}
+    await import("./${bundleFile}");
     Mist.hydrate();
 </script>
 </body>
@@ -226,12 +258,13 @@ function buildAll(inputs: string[], themePath: string, absOut: string, entryName
     console.log("[Mist] Wrote tokens.css");
   }
 
-  // 组装整页：runtime 拷入产物目录，默认平铺全部组件为预览页；--entry 另出单根页
+  // 组装整页：runtime 拷入产物目录；合并 bundle，默认平铺全部组件为预览页；--entry 另出单根页
   copyRuntime(absOut);
   const byName = new Map(entries.map(e => [e.name, e]));
+  buildBundle(manifest.order, absOut, "bundle.js");
   fs.writeFileSync(
     path.join(absOut, "index.html"),
-    assembleHtml("Mist Preview", entries, manifest.order),
+    assembleHtml("Mist Preview", entries, "bundle.js"),
     "utf-8"
   );
   console.log("[Mist] Wrote index.html");
@@ -244,9 +277,11 @@ function buildAll(inputs: string[], themePath: string, absOut: string, entryName
     } else {
       const closure = closureIslands(entryName, byName);
       const entryOrder = manifest.order.filter(n => closure.has(n));
+      const entryBundle = `bundle-${entryName}.js`;
+      buildBundle(entryOrder, absOut, entryBundle);
       fs.writeFileSync(
         path.join(absOut, `entry-${entryName}.html`),
-        assembleHtml(`Mist · ${entryName}`, [root], entryOrder),
+        assembleHtml(`Mist · ${entryName}`, [root], entryBundle),
         "utf-8"
       );
       console.log(`[Mist] Wrote entry-${entryName}.html`);
