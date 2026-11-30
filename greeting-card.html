@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mist · GreetingCard 演示</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./dist/base.css">
+<link rel="stylesheet" href="./dist/tokens.css">
+<style>
+  body {
+    max-width: 640px;
+    margin: 60px auto;
+    padding: 0 24px;
+    font-family: system-ui, -apple-system, sans-serif;
+    color: #1f2937;
+  }
+  .card {
+    padding: 24px;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    background: #fff;
+  }
+  .card h3 { margin: 0 0 12px; font-size: 20px; }
+  .card p  { margin: 12px 0; color: #4b5563; }
+  .card button {
+    margin-right: 8px;
+    margin-top: 12px;
+  }
+  .card button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #log {
+    margin-top: 24px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: #f3f4f6;
+    font-family: ui-monospace, monospace;
+    font-size: 13px;
+    color: #4b5563;
+    min-height: 20px;
+  }
+  .hint { margin-top: 8px; font-size: 13px; color: #9ca3af; }
+</style>
+</head>
+<body>
+  <h2>GreetingCard 演示</h2>
+  <p class="hint">点击两个按钮，观察计数、展开、禁用状态和事件日志。</p>
+
+  <div class="mist-tag card" data-mist-island="GreetingCard" data-mist-props='{"title":"欢迎使用 Mist","tone":"blue","tagText":"Mist"}'><h3 >{{title}}</h3><span class="mist-tag mist-tag--green chip">Mist</span><template data-mist-block="0"></template><button data-mist-bind="0" data-mist-evt="0">计数 {{count}}</button><button data-mist-evt="1">{{opened ? "收起" : "展开"}}</button></div>
+
+  <div id="log">等待交互…</div>
+
+  <script type="module">
+    await import("./packages/mist-runtime/dist/index.js?v=2");
+    await import("./dist/GreetingCard.js?v=2");
+    Mist.hydrate();
+
+    const log = document.getElementById("log");
+    const root = document.querySelector('[data-mist-island="GreetingCard"]');
+
+    root.addEventListener("mist:increment", (e) => {
+      log.textContent = `increment 事件 → ${JSON.stringify(e.detail)}`;
+    });
+    root.addEventListener("mist:toggle", (e) => {
+      log.textContent = `toggle 事件 → ${JSON.stringify(e.detail)}`;
+    });
+  </script>
+</body>
+</html>

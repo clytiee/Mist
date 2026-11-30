@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mist · GreetingCard</title>
+  <link rel="stylesheet" href="./base.88b2da50.css" />
+  <link rel="stylesheet" href="./tokens.15f5f9f1.css" />
+<style>
+  body { width: 280px; margin: 0; padding: 16px; font-family: system-ui, sans-serif; }
+  .card button { margin-right: 8px; margin-top: 10px; }
+  .card button:disabled { opacity: 0.5; cursor: not-allowed; }
+</style>
+</head>
+<body>
+  <section class="mist-root" data-mist-root="GreetingCard">
+<div class="mist-tag card" data-mist-island="GreetingCard" data-mist-props='{"title":"欢迎使用 Mist","tone":"blue","tagText":"Mist"}'><h3 >{{title}}</h3><span class="mist-tag mist-tag--green chip">Mist</span><template data-mist-block="0"></template><button data-mist-bind="0" data-mist-evt="0">计数 {{count}}</button><button data-mist-evt="1">{{opened ? "收起" : "展开"}}</button></div>
+  </section>
+  <script type="module" src="./popup.js"></script>
+</body>
+</html>

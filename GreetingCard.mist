@@ -1,0 +1,43 @@
+meta: {
+  name: "GreetingCard",
+  desc: "综合语法示例：可交互的问候卡片",
+  props: {
+    title: string = "欢迎使用 Mist",
+    tone: "blue" | "green" = "blue",
+    tagText: string = "Mist"
+  },
+  state: {
+    count: number = 0,
+    opened: boolean = false
+  },
+  emits: ["increment", "toggle"],
+  imports: { Tag: "./Tag.mist" }
+}
+
+style: {
+  token: "tag",
+  variant: bind(tone)
+}
+
+script:
+  function increment() {
+    const next = state.count + 1;
+    setState({ count: next });
+    emit("increment", { count: next });
+  }
+
+  function toggleOpen() {
+    setState({ opened: !state.opened });
+    emit("toggle", { opened: state.opened });
+  }
+
+template:
+  <div class="card">
+    <h3>{{ title }}</h3>
+    <Tag :text="tagText" tone="green"></Tag>
+    <p @if="opened">已展开 · 点击 {{ count }} 次</p>
+    <button @click="increment" :disabled="count >= 3">计数 {{ count }}</button>
+    <button @click="toggleOpen">{{ opened ? "收起" : "展开" }}</button>
+  </div>
+
+island: true

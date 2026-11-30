@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Mist Demo",
+  "version": "0.1.0",
+  "description": "用 Mist 编译产物搭建的最小 Chrome 扩展 popup",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Mist Demo"
+  }
+}

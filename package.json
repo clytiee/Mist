@@ -3,7 +3,8 @@
   "version": "0.1.0-alpha",
   "private": true,
   "scripts": {
-    "build": "pnpm -r build"
+    "build": "pnpm -r build",
+    "sync:extension": "node scripts/sync-extension.mjs --entry GreetingCard"
   },
   "devDependencies": {
     "typescript": "^5.7.2",
