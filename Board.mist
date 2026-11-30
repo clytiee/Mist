@@ -28,7 +28,7 @@ template:
     <button @click="toggle">切换显示</button>
     <button @click="add">添加一项</button>
     <button @click="remove">移除末项</button>
-    <p @if="show">列表已展示</p>
+    <p @if="show && items.length > 0">列表已展示 · 共 {{ items.length }} 项</p>
     <ul>
       <li @each="item in items" class="item">{{ item.label }}</li>
     </ul>

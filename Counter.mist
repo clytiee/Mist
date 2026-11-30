@@ -4,7 +4,6 @@ meta: {
   props: {},
   state: {
     count: number = 0,
-    disabled: boolean = false,
     danger: boolean = false,
     warn: boolean = false
   }
@@ -19,13 +18,14 @@ script:
     const next = state.count + 1;
     const warn = next >= 2;
     const over = next >= 3;
-    setState({ count: next, disabled: over, danger: over, warn: warn });
+    setState({ count: next, danger: over, warn: warn });
   }
 
 template:
-  <button @click="inc" :disabled="disabled">
-    <span :class="{ danger: disabled }">点击次数：{{ count }}</span>
+  <button @click="inc" :disabled="count >= 3">
+    <span :class="{ danger: danger }">点击次数：{{ count }}</span>
     <span class="status">{{ danger ? "已满" : warn ? "临界" : "进行中" }}</span>
+    <span class="hint">已累计 {{ "第 " + count + " 次" }}</span>
   </button>
 
 island: true

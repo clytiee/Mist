@@ -32,6 +32,7 @@ body {
   <button class="mist-button" data-mist-island="Counter" data-mist-props='{}' data-mist-bind="0" data-mist-evt="0">
     <span data-mist-bind="1">点击次数：{{count}}</span>
     <span class="status">{{ danger ? "已满" : warn ? "临界" : "进行中" }}</span>
+    <span class="hint">已累计 {{ "第 " + count + " 次" }}</span>
   </button>
 
   <h3 class="demo-block">条件与列表运行时渲染（Board）</h3>
