@@ -334,6 +334,58 @@ function buildAll(inputs: string[], themePath: string, absOut: string, entryName
   return 0;
 }
 
+interface CheckResult {
+  file: string;
+  name?: string;
+  ok: boolean;
+  warnings: string[];
+  error?: string;
+}
+
+/** 只做解析与校验，不写盘、不读主题；--json 时输出结构化结果供机器消费 */
+function checkAll(inputs: string[], json: boolean): number {
+  const files = resolveInputs(inputs);
+  const results: CheckResult[] = [];
+  let failed = 0;
+  let warningCount = 0;
+
+  for (const file of files) {
+    const rel = path.relative(process.cwd(), file) || file;
+    let name: string | undefined;
+    try {
+      // parse 成功即记录组件名：校验失败时结果里仍有 name，方便机器定位
+      const ir = parseMist(fs.readFileSync(file, "utf-8"));
+      name = ir.meta.name;
+      validateIR(ir);
+      const warnings = collectWarnings(ir);
+      warningCount += warnings.length;
+      results.push({ file: rel, name, ok: true, warnings });
+      if (!json) {
+        console.log(`[Mist] OK ${rel}${warnings.length ? ` (${warnings.length} warning(s))` : ""}`);
+        warnings.forEach(w => console.warn(w));
+      }
+    } catch (err) {
+      failed++;
+      const message = err instanceof Error ? err.message : String(err);
+      results.push({ file: rel, name, ok: false, warnings: [], error: message });
+      if (!json) console.error(`[Mist] FAIL ${rel}: ${message}`);
+    }
+  }
+
+  if (json) {
+    console.log(JSON.stringify({
+      ok: failed === 0,
+      checked: files.length,
+      failed,
+      warnings: warningCount,
+      files: results
+    }, null, 2));
+  } else {
+    console.log(`[Mist] Check done: ${files.length - failed} passed, ${failed} failed, ${warningCount} warning(s)`);
+  }
+  return failed > 0 ? 1 : 0;
+}
+
 function watch(inputs: string[], themePath: string, absOut: string, entryName?: string): void {
   // 收集需要监听的目录：各输入文件父目录 + theme 父目录
   const dirs = new Set<string>();
@@ -394,6 +446,15 @@ program
       const code = buildAll(inputs, absTheme, absOut, opts.entry);
       process.exit(code);
     }
+  });
+
+program
+  .command("check")
+  .description("Validate .mist files without writing any output")
+  .argument("<inputs...>", "path to .mist file(s) or a directory")
+  .option("--json", "emit machine-readable JSON result", false)
+  .action((inputs: string[], opts: { json: boolean }) => {
+    process.exit(checkAll(inputs, opts.json));
   });
 
 program.parse();

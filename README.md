@@ -63,6 +63,40 @@ node packages/mist-cli/dist/index.js build --help
 | `--theme <path>` | `./theme.toml` | 主题配置文件 |
 | `--out <dir>` | `./dist` | 产物输出目录 |
 | `--watch` | `false` | 监听源码与主题变化，200ms 防抖重建 |
+| `--entry <name>` | 无 | 额外组装指定根组件的单页 `entry-<name>.html` |
+
+### 校验组件
+
+`check` 只做解析与校验，**不写盘、不读主题**，适合在生成代码后先 lint 一遍：
+
+```bash
+node packages/mist-cli/dist/index.js check .
+node packages/mist-cli/dist/index.js check GreetingCard.mist --json
+```
+
+`--json` 输出结构化结果，便于 AI 或脚本消费：
+
+```json
+{
+  "ok": true,
+  "checked": 1,
+  "failed": 0,
+  "warnings": 0,
+  "files": [
+    { "file": "GreetingCard.mist", "name": "GreetingCard", "ok": true, "warnings": [] }
+  ]
+}
+```
+
+校验失败时退出码为 `1`，`files` 中对应项带 `error` 字段和组件 `name`。
+
+### 运行测试
+
+```bash
+npm test
+```
+
+先编译 core 与 CLI，再跑 `tests/` 下的回归测试（Node 内置 `node:test`，零额外依赖）。覆盖块切分边界、自闭合子组件检测、handler 校验、`emit`/`setState` 改写、state 变量误报，以及 `check` 命令的文本与 JSON 输出。
 
 构建会先清空输出目录中的 `.html / .css / .js / .d.ts`，再为每个组件生成：
 
