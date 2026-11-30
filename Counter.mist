@@ -1,0 +1,28 @@
+meta: {
+  name: "Counter",
+  desc: "内部状态计数示例",
+  props: {},
+  state: {
+    count: number = 0,
+    disabled: boolean = false,
+    cls: string = ""
+  }
+}
+
+style: {
+  token: "button"
+}
+
+script:
+  function inc() {
+    const next = state.count + 1;
+    const over = next >= 3;
+    setState({ count: next, disabled: over, cls: over ? "danger" : "" });
+  }
+
+template:
+  <button @click="inc" :disabled="disabled">
+    <span :class="cls">点击次数：{{ count }}</span>
+  </button>
+
+island: true

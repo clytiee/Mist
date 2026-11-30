@@ -1,0 +1,24 @@
+meta: {
+  name: "Panel",
+  desc: "演示父子事件透传的容器",
+  props: {
+    title: string = "面板",
+    label: string = "面板内按钮"
+  },
+  emits: ["child-click"],
+  imports: { Button: "./Button.mist" }
+}
+
+script:
+  function onChildClick(e) {
+    console.log("Panel 收到 Button 点击：", e.detail);
+    emit("child-click", { ts: e.detail.ts });
+  }
+
+template:
+  <div>
+    <span>{{ title }}</span>
+    <Button :label="{{ label }}" @click="onChildClick" />
+  </div>
+
+island: true

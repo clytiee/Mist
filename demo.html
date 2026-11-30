@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Mist Demo</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./dist/base.css">
+<link rel="stylesheet" href="./dist/tokens.css">
+<style>
+body {
+  padding: 40px;
+  font-family: system-ui, sans-serif;
+}
+.demo-block { margin-top: 24px; }
+</style>
+</head>
+<body>
+  <h3>独立按钮</h3>
+  <span class="mist-tag mist-tag--blue">标签</span>
+  <button
+    class="mist-button"
+    data-mist-island="Button"
+    data-mist-props='{"label":"点我试试","variant":"primary","disabled":false}'
+    data-mist-bind="0"
+    data-mist-evt="0"
+  >{{ label }}</button>
+
+  <h3 class="demo-block">嵌套卡片</h3>
+  <div><span class="mist-tag mist-tag--green">卡片标签</span></div>
+
+  <h3 class="demo-block">内部状态计数（Counter）</h3>
+  <button class="mist-button" data-mist-island="Counter" data-mist-props='{}' data-mist-bind="0">
+    <span data-mist-bind="1">点击次数：{{count}}</span>
+  </button>
+
+  <h3 class="demo-block">条件与列表运行时渲染（Board）</h3>
+  <div data-mist-island="Board" data-mist-props='{}'>
+    <button data-mist-evt="0">切换显示</button>
+    <button data-mist-evt="1">添加一项</button>
+    <button data-mist-evt="2">移除末项</button>
+    <template data-mist-block="0"></template>
+    <ul><template data-mist-block="1"></template></ul>
+  </div>
+
+  <h3 class="demo-block">父子事件透传（Panel → Button）</h3>
+  <div data-mist-island="Panel" data-mist-props='{"title":"面板","label":"面板内按钮"}'>
+    <span>{{title}}</span>
+    <button
+      class="mist-button"
+      data-mist-island="Button"
+      data-mist-props='{"label":"面板内按钮","variant":"primary","disabled":false}'
+      data-mist-bind="0"
+      data-mist-evt="0"
+    >{{label}}</button>
+  </div>
+
+  <script type="module">
+    await import("./packages/mist-runtime/dist/index.js");
+    await import("./dist/Button.js");
+    await import("./dist/Counter.js");
+    await import("./dist/Panel.js");
+    await import("./dist/Board.js");
+    Mist.hydrate();
+
+    document.querySelector('[data-mist-island="Button"]')?.addEventListener('mist:click', (e) => {
+      console.log('独立 Button：', e.detail);
+      alert(`点击成功，时间戳：${e.detail.ts}`);
+    });
+
+    document.querySelector('[data-mist-island="Panel"]')?.addEventListener('mist:child-click', (e) => {
+      console.log('Panel 透传到外层：', e.detail);
+      alert(`父组件收到子事件，时间戳：${e.detail.ts}`);
+    });
+  </script>
+</body>
+</html>

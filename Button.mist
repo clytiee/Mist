@@ -1,0 +1,27 @@
+meta: {
+  name: "Button",
+  desc: "基础交互按钮",
+  props: {
+    label: string,
+    variant: "primary" | "ghost" | "outline" = "primary",
+    disabled: boolean = false
+  },
+  emits: ["click"]
+}
+
+style: {
+  token: "button",
+  variant: bind(variant)
+}
+
+script:
+  function handleClick() {
+    emit("click", { ts: Date.now() });
+  }
+
+template:
+  <button @click="handleClick" :disabled="disabled">
+    {{ label }}
+  </button>
+
+island: true

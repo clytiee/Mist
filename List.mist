@@ -1,0 +1,18 @@
+meta: {
+  name: "List",
+  desc: "条件与列表渲染示例",
+  props: {
+    items: string[] = ["苹果", "香蕉", "橙子"],
+    show: boolean = true,
+    panelClass: string = "highlight",
+    on: boolean = true
+  }
+}
+
+template:
+  <div class="wrap" :class="panelClass">
+    <p @if="show">列表已展示 · {{ on ? "开启" : "关闭" }}</p>
+    <ul>
+      <li @each="item in items" :key="item" class="item">{{ item }}</li>
+    </ul>
+  </div>

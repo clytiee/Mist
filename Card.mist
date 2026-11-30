@@ -1,0 +1,13 @@
+meta: {
+  name: "Card",
+  desc: "嵌套示例卡片",
+  props: {
+    heading: string = "默认标题"
+  },
+  imports: { Tag: "./Tag.mist" }
+}
+
+template:
+  <div>
+    <Tag text="{{ heading }}" tone="green" />
+  </div>

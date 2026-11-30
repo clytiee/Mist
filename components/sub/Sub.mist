@@ -1,0 +1,13 @@
+meta: {
+  name: "Sub",
+  props: {
+    text: string = "子目录组件"
+  }
+}
+
+style: {
+  token: "tag"
+}
+
+template:
+  <span>{{ text }}</span>

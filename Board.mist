@@ -1,0 +1,37 @@
+meta: {
+  name: "Board",
+  desc: "条件与列表运行时渲染示例",
+  props: {},
+  state: {
+    show: boolean = true,
+    items: string[] = ["苹果", "香蕉", "橙子"]
+  }
+}
+
+style: {
+  token: "button"
+}
+
+script:
+  function toggle() {
+    setState({ show: !state.show });
+  }
+  function add() {
+    setState({ items: [...state.items, "新增" + (state.items.length + 1)] });
+  }
+  function remove() {
+    setState({ items: state.items.slice(0, -1) });
+  }
+
+template:
+  <div>
+    <button @click="toggle">切换显示</button>
+    <button @click="add">添加一项</button>
+    <button @click="remove">移除末项</button>
+    <p @if="show">列表已展示</p>
+    <ul>
+      <li @each="item in items" class="item">{{ item }}</li>
+    </ul>
+  </div>
+
+island: true

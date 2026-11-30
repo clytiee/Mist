@@ -1,0 +1,16 @@
+meta: {
+  name: "Tag",
+  desc: "静态标签",
+  props: {
+    text: string = "标签",
+    tone: "blue" | "green" = "blue"
+  }
+}
+
+style: {
+  token: "tag",
+  variant: bind(tone)
+}
+
+template:
+  <span class="chip">{{ text }}</span>
