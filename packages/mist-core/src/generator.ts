@@ -107,32 +107,140 @@ function resolvePath(scope: Record<string, unknown>, path: string): unknown {
   return cur;
 }
 
-/** 操作数：字符串/数字/布尔字面量，或作用域路径标识符；其余原样返回 */
-function resolveOperand(raw: string, scope: Record<string, unknown>): unknown {
-  const t = raw.trim();
-  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
-    return t.slice(1, -1);
-  }
-  if (t === "true") return true;
-  if (t === "false") return false;
-  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
-  if (/^[\w.]+$/.test(t)) return resolvePath(scope, t);
-  return t;
+/** 真值判定：null/undefined/0/空串为假，其余为真 */
+function truthy(v: unknown): boolean {
+  if (v == null || v === 0 || v === "") return false;
+  return Boolean(v);
 }
 
-/** 受限表达式求值：嵌套三元 + 成员访问路径；不支持调用/运算/拼接 */
+/** 比较运算：两侧均可转为数字时按数值比较，否则按字符串 */
+function compare(a: unknown, op: string, b: unknown): boolean {
+  const an = Number(a);
+  const bn = Number(b);
+  const numeric = a !== "" && b !== "" && !Number.isNaN(an) && !Number.isNaN(bn);
+  const x: unknown = numeric ? an : a;
+  const y: unknown = numeric ? bn : b;
+  switch (op) {
+    case "==": return x == y;
+    case "!=": return x != y;
+    case ">": return (x as number) > (y as number);
+    case ">=": return (x as number) >= (y as number);
+    case "<": return (x as number) < (y as number);
+    case "<=": return (x as number) <= (y as number);
+    default: return false;
+  }
+}
+
+/** 递归下降受限表达式解析器：|| > && > 比较 > +拼接 > 一元 ! > 操作数 */
+function parseExpr(input: string, scope: Record<string, unknown>): unknown {
+  const s = input.trim();
+  let i = 0;
+  const skip = () => { while (i < s.length && s[i] === " ") i++; };
+  const startsOp = (op: string) => s.startsWith(op, i);
+
+  function primary(): unknown {
+    skip();
+    if (s[i] === "(") {
+      i++;
+      const v = or();
+      skip();
+      if (s[i] === ")") i++;
+      return v;
+    }
+    if (s[i] === '"' || s[i] === "'") {
+      const q = s[i++];
+      let out = "";
+      while (i < s.length && s[i] !== q) out += s[i++];
+      i++;
+      return out;
+    }
+    const num = /^-?\d+(\.\d+)?/.exec(s.slice(i));
+    if (num) { i += num[0].length; return Number(num[0]); }
+    const word = /^[\w.]+/.exec(s.slice(i));
+    if (word) {
+      i += word[0].length;
+      if (word[0] === "true") return true;
+      if (word[0] === "false") return false;
+      return resolvePath(scope, word[0]);
+    }
+    const rest = s.slice(i);
+    i = s.length;
+    return rest;
+  }
+
+  function unary(): unknown {
+    skip();
+    if (s[i] === "!") { i++; return !truthy(unary()); }
+    return primary();
+  }
+
+  function add(): unknown {
+    let left = unary();
+    skip();
+    while (startsOp("+")) {
+      i++;
+      const right = unary();
+      left = String(left ?? "") + String(right ?? "");
+      skip();
+    }
+    return left;
+  }
+
+  function cmp(): unknown {
+    let left = add();
+    skip();
+    const ops = [">=", "<=", "==", "!=", ">", "<"];
+    for (;;) {
+      const op = ops.find(o => startsOp(o));
+      if (!op) break;
+      i += op.length;
+      const right = add();
+      left = compare(left, op, right);
+      skip();
+    }
+    return left;
+  }
+
+  function and(): unknown {
+    let left = cmp();
+    skip();
+    while (startsOp("&&")) {
+      i += 2;
+      const right = cmp();
+      left = truthy(left) ? right : left;
+      skip();
+    }
+    return left;
+  }
+
+  function or(): unknown {
+    let left = and();
+    skip();
+    while (startsOp("||")) {
+      i += 2;
+      const right = and();
+      left = truthy(left) ? left : right;
+      skip();
+    }
+    return left;
+  }
+
+  return or();
+}
+
+/** 受限表达式求值：顶层三元递归拆分，分支内走解析器；不支持方法调用与乘除减算术 */
 function evalNode(expr: string, scope: Record<string, unknown>): unknown {
   const t = stripParens(expr);
   const q = topLevelChar(t, "?");
   if (q >= 0) {
-    const cond = evalNode(t.slice(0, q), scope);
+    const cond = parseExpr(t.slice(0, q), scope);
     const colon = pairedColon(t, q);
     if (colon < 0) return t;
-    return Boolean(cond)
+    return truthy(cond)
       ? evalNode(t.slice(q + 1, colon), scope)
       : evalNode(t.slice(colon + 1), scope);
   }
-  return resolveOperand(t, scope);
+  return parseExpr(t, scope);
 }
 
 function evalExpr(expr: string, scope: Record<string, unknown>): string {
@@ -612,7 +720,7 @@ function renderNode(
   }
 
   // 条件渲染：静态编译期按真值求值；island 骨架保留，条件留待运行时渲染
-  if (el.if && staticRender && !props[el.if]) {
+  if (el.if && staticRender && !truthy(evalNode(el.if, props))) {
     return "";
   }
 
