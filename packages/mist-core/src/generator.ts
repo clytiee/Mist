@@ -37,9 +37,13 @@ function parseDefaultValue(raw?: string): unknown {
   if (t === "true") return true;
   if (t === "false") return false;
   if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
-  if (t.startsWith("[") && t.endsWith("]")) {
+  if (t.startsWith("[") || (t.startsWith("{") && t.endsWith("}"))) {
     try {
-      return JSON.parse(t.replace(/'/g, '"'));
+      // 宽松化：单引号转双引号，并给无引号的对象键补双引号
+      const json = t
+        .replace(/'/g, '"')
+        .replace(/([{,]\s*)(\w+)\s*:/g, '$1"$2":');
+      return JSON.parse(json);
     } catch {
       return t;
     }
@@ -50,26 +54,89 @@ function parseDefaultValue(raw?: string): unknown {
   return t;
 }
 
-/** 解析表达式操作数：字符串字面量去引号，标识符取 props，其余原样 */
-function resolveOperand(raw: string, props: Record<string, unknown>): unknown {
+/** 剥掉整体配对的外层括号 */
+function stripParens(expr: string): string {
+  let t = expr.trim();
+  while (t.startsWith("(") && t.endsWith(")")) {
+    let depth = 0;
+    let closed = true;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] === "(") depth++;
+      else if (t[i] === ")") {
+        depth--;
+        if (depth === 0 && i < t.length - 1) { closed = false; break; }
+      }
+    }
+    if (!closed) break;
+    t = t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+/** 找顶层（括号深度 0）指定字符位置；无则 -1 */
+function topLevelChar(t: string, ch: string): number {
+  let depth = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (depth === 0 && c === ch) return i;
+  }
+  return -1;
+}
+
+/** 从问号位置之后，按问号深度找配对的顶层冒号 */
+function pairedColon(t: string, q: number): number {
+  let qDepth = 1;
+  for (let i = q + 1; i < t.length; i++) {
+    const c = t[i];
+    if (c === "?") qDepth++;
+    else if (c === ":") { qDepth--; if (qDepth === 0) return i; }
+  }
+  return -1;
+}
+
+/** 路径取值：a.b.c 逐层只读 */
+function resolvePath(scope: Record<string, unknown>, path: string): unknown {
+  const parts = path.split(".");
+  let cur: unknown = scope[parts[0]];
+  for (let i = 1; i < parts.length; i++) {
+    if (cur == null) return undefined;
+    cur = (cur as Record<string, unknown>)[parts[i]];
+  }
+  return cur;
+}
+
+/** 操作数：字符串/数字/布尔字面量，或作用域路径标识符；其余原样返回 */
+function resolveOperand(raw: string, scope: Record<string, unknown>): unknown {
   const t = raw.trim();
   if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
     return t.slice(1, -1);
   }
-  if (/^\w+$/.test(t)) return props[t];
+  if (t === "true") return true;
+  if (t === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  if (/^[\w.]+$/.test(t)) return resolvePath(scope, t);
   return t;
 }
 
-/** 受限表达式求值：本轮仅支持三元 `cond ? a : b`，分支为字面量或标识符 */
-function evalExpr(expr: string, props: Record<string, unknown>): string {
-  const tm = expr.match(/^(\w+)\s*\?\s*([^:]+?)\s*:\s*([\s\S]+)$/);
-  if (tm) {
-    const cond = Boolean(props[tm[1]]);
-    const picked = cond ? tm[2] : tm[3];
-    return String(resolveOperand(picked, props) ?? "");
+/** 受限表达式求值：嵌套三元 + 成员访问路径；不支持调用/运算/拼接 */
+function evalNode(expr: string, scope: Record<string, unknown>): unknown {
+  const t = stripParens(expr);
+  const q = topLevelChar(t, "?");
+  if (q >= 0) {
+    const cond = evalNode(t.slice(0, q), scope);
+    const colon = pairedColon(t, q);
+    if (colon < 0) return t;
+    return Boolean(cond)
+      ? evalNode(t.slice(q + 1, colon), scope)
+      : evalNode(t.slice(colon + 1), scope);
   }
-  if (/^\w+$/.test(expr)) return String(props[expr] ?? "");
-  return expr;
+  return resolveOperand(t, scope);
+}
+
+function evalExpr(expr: string, scope: Record<string, unknown>): string {
+  return String(evalNode(expr, scope) ?? "");
 }
 
 /** 递归渲染上下文：跨层级复用，loading 用于检测循环引用 */
@@ -235,6 +302,28 @@ interface ElementBinding {
   index: number;
   attr: string;
   prop: string;
+  /** 对象条件类映射：类名 -> 作用域变量名；存在时优先于 prop 字符串类 */
+  classMap?: Record<string, string>;
+}
+
+/** 解析 `:class="{ active: on, danger: over }"` 形式的对象字面量；非对象返回 null。值暂限标识符 */
+function parseClassObject(raw: string): Record<string, string> | null {
+  const t = raw.trim();
+  if (!t.startsWith("{") || !t.endsWith("}")) return null;
+  const inner = t.slice(1, -1).trim();
+  if (!inner) return {};
+  const map: Record<string, string> = {};
+  for (const pair of inner.split(",")) {
+    const p = pair.trim();
+    if (!p) continue;
+    const idx = p.indexOf(":");
+    if (idx < 0) return null;
+    const cls = p.slice(0, idx).trim().replace(/^["']|["']$/g, "");
+    const varName = p.slice(idx + 1).trim();
+    if (!/^[\w.]+$/.test(varName) || !cls) return null;
+    map[cls] = varName;
+  }
+  return map;
 }
 
 interface StructureBlock {
@@ -263,6 +352,13 @@ function collectElementBindings(node: TemplateNode, bindings: ElementBinding[], 
     if (propAttrs.length > 0) {
       el.bindIndex = next.i++;
       for (const a of propAttrs) {
+        if (a.name === "class") {
+          const classMap = parseClassObject(a.value);
+          if (classMap) {
+            bindings.push({ index: el.bindIndex, attr: "class", prop: "", classMap });
+            continue;
+          }
+        }
         bindings.push({ index: el.bindIndex, attr: a.name, prop: a.value });
       }
     }
@@ -409,7 +505,7 @@ function extractTemplateClasses(root: ElementNode, props: Record<string, unknown
     if (a.kind === "static") {
       classes.push(...a.value.trim().split(/\s+/).filter(Boolean));
     } else if (a.kind === "prop" && staticRender) {
-      const v = props[a.value];
+      const v = evalNode(a.value, props);
       if (typeof v === "string") classes.push(...v.trim().split(/\s+/).filter(Boolean));
     }
   }
@@ -420,10 +516,10 @@ function extractTemplateClasses(root: ElementNode, props: Record<string, unknown
 function renderAttr(a: AttrNode, props: Record<string, unknown>, staticRender: boolean): string | null {
   if (a.kind === "static") return `${a.name}="${a.value}"`;
   if (a.kind === "event") return null;
-  // prop 绑定：目标属性名取 a.name，绑定变量名取 a.value
+  // prop 绑定：目标属性名取 a.name，绑定表达式取 a.value
   const target = a.name;
   if (!staticRender) return null;
-  const val = props[a.value];
+  const val = evalNode(a.value, props);
   if (val === true) return target; // 布尔属性落地为裸属性
   if (val === false || val === undefined || val === null) return null;
   return `${target}="${String(val)}"`;
@@ -453,6 +549,18 @@ function renderElement(
   const classParts: string[] = [];
   const otherAttrs: string[] = [];
   for (const a of attrs) {
+    // 对象条件类：静态期按真值落地；island 交运行时 bindings 处理
+    if (a.name === "class" && a.kind === "prop") {
+      const classMap = parseClassObject(a.value);
+      if (classMap) {
+        if (staticRender) {
+          for (const [cls, v] of Object.entries(classMap)) {
+            if (Boolean(resolvePath(props, v))) classParts.push(cls);
+          }
+        }
+        continue;
+      }
+    }
     const rendered = renderAttr(a, props, staticRender);
     if (!rendered) continue;
     if (a.name === "class") {
