@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   parseMist,
@@ -148,14 +149,15 @@ function stripChildImports(js: string): string {
 }
 
 /**
- * 把 runtime 与指定 island 按拓扑序合并为单个 bundle。
+ * 把 runtime 与指定 island 按拓扑序合并为 bundle 内容（不写盘）。
  * 本轮为零依赖文本拼接；预留打包器（esbuild 等）替换点：后续可在此改为正经 ESM 打包与压缩。
+ * runtime 产物缺失时返回 null。
  */
-function buildBundle(islandNames: string[], absOut: string, outName: string): void {
+function buildBundleContent(islandNames: string[], absOut: string): string | null {
   const src = runtimeSourcePath();
   if (!fs.existsSync(src)) {
     console.warn("[Mist Warn] 未找到 mist-runtime 产物，跳过 bundle 打包");
-    return;
+    return null;
   }
   const parts: string[] = [stripExports(fs.readFileSync(src, "utf-8"))];
   for (const name of islandNames) {
@@ -164,28 +166,56 @@ function buildBundle(islandNames: string[], absOut: string, outName: string): vo
       parts.push(stripChildImports(fs.readFileSync(islandJs, "utf-8")));
     }
   }
-  fs.writeFileSync(path.join(absOut, outName), parts.join("\n\n"), "utf-8");
-  console.log(`[Mist] Wrote ${outName}`);
+  return parts.join("\n\n");
 }
 
-/** 组装整页 HTML：引公共 CSS，单 bundle 引入 runtime 与 island 注册，注入骨架后水合 */
-function assembleHtml(title: string, roots: ManifestEntry[], bundleFile: string): string {
+/** 内容短哈希：sha1 前 8 位 */
+function shortHash(content: string): string {
+  return crypto.createHash("sha1").update(content, "utf8").digest("hex").slice(0, 8);
+}
+
+/** 对产物内容算指纹并写入 <base>.<hash><ext>，登记原名→指纹名映射；空内容跳过 */
+function fingerprintAsset(
+  original: string,
+  content: string | null,
+  absOut: string,
+  assets: Record<string, string>
+): void {
+  if (content == null || content === "") return;
+  const ext = path.extname(original);
+  const base = path.basename(original, ext);
+  const hashed = `${base}.${shortHash(content)}${ext}`;
+  fs.writeFileSync(path.join(absOut, hashed), content, "utf-8");
+  assets[original] = hashed;
+  console.log(`[Mist] Wrote ${hashed}`);
+}
+
+/** 组装整页 HTML：引公共 CSS，单 bundle 引入 runtime 与 island 注册，注入骨架后水合；资源按指纹映射引用 */
+function assembleHtml(
+  title: string,
+  roots: ManifestEntry[],
+  bundleFile: string,
+  assets: Record<string, string>
+): string {
   const sections = roots
     .map(e => `  <section class="mist-root" data-mist-root="${e.name}">\n${e.markup}\n  </section>`)
     .join("\n");
+  const baseCss = assets["base.css"] ?? "base.css";
+  const tokensCss = assets["tokens.css"] ?? "tokens.css";
+  const jsFile = assets[bundleFile] ?? bundleFile;
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${title}</title>
-<link rel="stylesheet" href="./base.css" />
-<link rel="stylesheet" href="./tokens.css" />
+<link rel="stylesheet" href="./${baseCss}" />
+<link rel="stylesheet" href="./${tokensCss}" />
 </head>
 <body>
 ${sections}
 <script type="module">
-    await import("./${bundleFile}");
+    await import("./${jsFile}");
     Mist.hydrate();
 </script>
 </body>
@@ -210,12 +240,8 @@ function buildAll(inputs: string[], themePath: string, absOut: string, entryName
     if (/\.(html|css|js|d\.ts)$/.test(f)) fs.rmSync(path.join(absOut, f));
   }
 
-  // 全局变量单独输出公共 base.css
+  // 全局变量公共 base.css（内容暂存，指纹步骤统一写盘）
   const varsCss = generateGlobalVars(theme as Parameters<typeof generateGlobalVars>[0]);
-  if (varsCss) {
-    fs.writeFileSync(path.join(absOut, "base.css"), varsCss, "utf-8");
-    console.log("[Mist] Wrote base.css");
-  }
 
   let failed = 0;
   const allWarnings: string[] = [];
@@ -240,31 +266,35 @@ function buildAll(inputs: string[], themePath: string, absOut: string, entryName
     }
   }
 
-  // 组件清单：各组件产物路径 + island 子组件依赖 + 子先父后的引入拓扑顺序
-  const manifest = {
-    components: entries,
-    order: topoOrder(entries)
-  };
-  fs.writeFileSync(path.join(absOut, "manifest.json"), JSON.stringify(manifest, null, 2), "utf-8");
-  console.log("[Mist] Wrote manifest.json");
-
-  // token 样式按去重后的顺序合并为一份公共 tokens.css
+  // token 样式按去重后的顺序合并为一份公共 tokens.css（内容暂存，指纹步骤统一写盘）
   const tokenCss = tokenOrder
     .map(t => generateTokenCss(t, theme as Parameters<typeof generateTokenCss>[1]))
     .filter(Boolean)
     .join("\n\n");
-  if (tokenCss) {
-    fs.writeFileSync(path.join(absOut, "tokens.css"), tokenCss, "utf-8");
-    console.log("[Mist] Wrote tokens.css");
-  }
 
-  // 组装整页：runtime 拷入产物目录；合并 bundle，默认平铺全部组件为预览页；--entry 另出单根页
+  // island 拓扑顺序：子先父后，供 bundle 拼接与 manifest 记录
+  const order = topoOrder(entries);
+
+  // 指纹资源：入口 bundle 与公共 CSS 打内容哈希；原名→指纹名映射供 HTML 与 manifest 引用
+  const assets: Record<string, string> = {};
+  fingerprintAsset("base.css", varsCss || null, absOut, assets);
+  fingerprintAsset("tokens.css", tokenCss || null, absOut, assets);
+  const bundleContent = buildBundleContent(order, absOut);
+  fingerprintAsset("bundle.js", bundleContent, absOut, assets);
+
+  // 组件清单：各组件产物路径 + island 子组件依赖 + 拓扑顺序 + 指纹资源映射（entry 指纹后统一写盘）
+  const manifest = {
+    components: entries,
+    order,
+    assets
+  };
+
+  // 组装整页：runtime 拷入产物目录（不打指纹，仅供调试）；默认平铺预览页；--entry 另出单根页
   copyRuntime(absOut);
   const byName = new Map(entries.map(e => [e.name, e]));
-  buildBundle(manifest.order, absOut, "bundle.js");
   fs.writeFileSync(
     path.join(absOut, "index.html"),
-    assembleHtml("Mist Preview", entries, "bundle.js"),
+    assembleHtml("Mist Preview", entries, "bundle.js", assets),
     "utf-8"
   );
   console.log("[Mist] Wrote index.html");
@@ -276,17 +306,21 @@ function buildAll(inputs: string[], themePath: string, absOut: string, entryName
       failed++;
     } else {
       const closure = closureIslands(entryName, byName);
-      const entryOrder = manifest.order.filter(n => closure.has(n));
+      const entryOrder = order.filter(n => closure.has(n));
       const entryBundle = `bundle-${entryName}.js`;
-      buildBundle(entryOrder, absOut, entryBundle);
+      const entryBundleContent = buildBundleContent(entryOrder, absOut);
+      fingerprintAsset(entryBundle, entryBundleContent, absOut, assets);
       fs.writeFileSync(
         path.join(absOut, `entry-${entryName}.html`),
-        assembleHtml(`Mist · ${entryName}`, [root], entryBundle),
+        assembleHtml(`Mist · ${entryName}`, [root], entryBundle, assets),
         "utf-8"
       );
       console.log(`[Mist] Wrote entry-${entryName}.html`);
     }
   }
+
+  fs.writeFileSync(path.join(absOut, "manifest.json"), JSON.stringify(manifest, null, 2), "utf-8");
+  console.log("[Mist] Wrote manifest.json");
 
   for (const w of allWarnings) console.warn(w);
 
