@@ -1,0 +1,260 @@
+export interface MountCtx {
+  state: Record<string, unknown>;
+  setState: (partial: Record<string, unknown>) => void;
+}
+
+export interface IslandBinding {
+  index: number;
+  attr: string;
+  prop: string;
+}
+
+export interface StructureBlockDef {
+  index: number;
+  kind: "if" | "each";
+  /** @if 条件变量名 */
+  cond?: string;
+  /** @each 项变量名 */
+  item?: string;
+  /** @each 列表变量名 */
+  list?: string;
+  /** @each 复用 key（字段名） */
+  key?: string;
+  /** 片段 HTML 模板（保留 {{}} 占位符） */
+  template: string;
+}
+
+export interface IslandDef {
+  emits: string[];
+  baseClass?: string;
+  variantProp?: string;
+  variants?: string[];
+  /** 编译期注入的初始内部状态 */
+  state?: Record<string, unknown>;
+  /** 根元素属性绑定映射：attr <- 作用域变量 */
+  bindings?: IslandBinding[];
+  /** 运行时结构块（@if/@each）元信息 */
+  blocks?: StructureBlockDef[];
+  mount(root: HTMLElement, props: Record<string, unknown>, ctx: MountCtx): void;
+}
+
+interface IslandRegistryEntry {
+  def: IslandDef;
+}
+
+interface IslandInstance {
+  def: IslandDef;
+  props: Record<string, unknown>;
+  state: Record<string, unknown>;
+  scope: Record<string, unknown>;
+  /** 各绑定元素当前由 :class 写入的类名，按 bindIndex 记录，刷新时先清旧再补新 */
+  boundClasses: Record<number, string[]>;
+  /** 含插值的文本节点及其原始模板（保留 {{}} 占位符，供每次刷新重渲染） */
+  textNodes: { node: Text; template: string }[];
+  /** 各结构块当前已挂载的实例节点，按 blockIndex 记录，重建时先移除 */
+  blockNodes: Record<number, Node[]>;
+}
+
+const registry = new Map<string, IslandRegistryEntry>();
+const instances = new Map<HTMLElement, IslandInstance>();
+
+export function island(name: string, def: IslandDef): void {
+  registry.set(name, { def });
+}
+
+export function emit(el: HTMLElement, eventName: string, payload?: unknown): void {
+  const entry = registry.get(el.dataset.mistIsland ?? "");
+  if (!entry) return;
+  if (!entry.def.emits.includes(eventName)) {
+    console.warn(`[Mist] 事件 "${eventName}" 未在组件 emits 中声明`);
+    return;
+  }
+  el.dispatchEvent(
+    new CustomEvent(`mist:${eventName}`, {
+      detail: payload,
+      bubbles: true,
+      cancelable: false
+    })
+  );
+}
+
+function applyInterpolate(root: HTMLElement, scope: Record<string, unknown>, inst: IslandInstance): void {
+  // 首次遍历记录含占位符的文本节点及其原始模板；之后按模板重渲染，避免占位符被抹除后无法刷新
+  if (inst.textNodes.length === 0) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n: Text | null;
+    while ((n = walker.nextNode() as Text | null)) {
+      if (n.textContent?.includes("{{")) {
+        inst.textNodes.push({ node: n, template: n.textContent });
+      }
+    }
+  }
+  for (const { node, template } of inst.textNodes) {
+    node.textContent = template.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => String(scope[k] ?? ""));
+  }
+}
+
+/** 按 props 追加 variant 样式类；先清掉旧 variant 类再补新的 */
+function applyVariant(el: HTMLElement, def: IslandDef, props: Record<string, unknown>) {
+  if (!def.baseClass || !def.variantProp) return;
+  for (const v of def.variants ?? []) {
+    el.classList.remove(`${def.baseClass}--${v}`);
+  }
+  const v = props[def.variantProp];
+  if (typeof v === "string" && def.variants?.includes(v)) {
+    el.classList.add(`${def.baseClass}--${v}`);
+  }
+}
+
+/** 按作用域落地/刷新绑定元素的属性与 class；class 先清旧绑定类再补新，不动基础类 */
+function applyBindings(root: HTMLElement, inst: IslandInstance, scope: Record<string, unknown>): void {
+  for (const b of inst.def.bindings ?? []) {
+    // 根元素自身也可能带绑定标记：先匹配 root，再在后代中查找
+    let target: Element | null =
+      root.getAttribute("data-mist-bind") === String(b.index)
+        ? root
+        : root.querySelector(`[data-mist-bind="${b.index}"]`);
+    if (!target) continue;
+    const val = scope[b.prop];
+    if (b.attr === "class") {
+      const prev = inst.boundClasses[b.index] ?? [];
+      for (const c of prev) target.classList.remove(c);
+      const next = typeof val === "string" ? val.trim().split(/\s+/).filter(Boolean) : [];
+      next.forEach(c => target.classList.add(c));
+      inst.boundClasses[b.index] = next;
+      continue;
+    }
+    if (val === true) {
+      target.setAttribute(b.attr, "");
+    } else if (val === false || val === undefined || val === null) {
+      target.removeAttribute(b.attr);
+    } else {
+      target.setAttribute(b.attr, String(val));
+    }
+  }
+}
+
+/** 填充片段子树内的文本插值（纯标识符），按给定作用域替换 */
+function fillFragment(container: DocumentFragment, scope: Record<string, unknown>): void {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let n: Text | null;
+  while ((n = walker.nextNode() as Text | null)) {
+    n.textContent = n.textContent!.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => String(scope[k] ?? ""));
+  }
+}
+
+/** 由片段模板 HTML 生成已插值的节点数组 */
+function renderFragment(template: string, scope: Record<string, unknown>): Node[] {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = template;
+  fillFragment(tpl.content, scope);
+  return Array.from(tpl.content.childNodes);
+}
+
+/** 按作用域重建结构块：@if 显隐、@each 列表全量重建（B1：项内绑定/事件/子组件暂不支持） */
+function applyBlocks(root: HTMLElement, inst: IslandInstance, scope: Record<string, unknown>): void {
+  for (const block of inst.def.blocks ?? []) {
+    const anchor = root.querySelector<HTMLTemplateElement>(`template[data-mist-block="${block.index}"]`);
+    if (!anchor || !anchor.parentNode) continue;
+    const old = inst.blockNodes[block.index] ?? [];
+    old.forEach(n => n.parentNode?.removeChild(n));
+    inst.blockNodes[block.index] = [];
+
+    if (block.kind === "if") {
+      if (!Boolean(scope[block.cond ?? ""])) continue;
+      const nodes = renderFragment(block.template, scope);
+      anchor.after(...nodes);
+      inst.blockNodes[block.index] = nodes;
+      continue;
+    }
+
+    const list = Array.isArray(scope[block.list ?? ""]) ? (scope[block.list ?? ""] as unknown[]) : [];
+    const nodes: Node[] = [];
+    for (const itemValue of list) {
+      const itemScope = { ...scope, [block.item ?? "item"]: itemValue };
+      nodes.push(...renderFragment(block.template, itemScope));
+    }
+    anchor.after(...nodes);
+    inst.blockNodes[block.index] = nodes;
+  }
+}
+
+function readProps(el: HTMLElement): Record<string, unknown> {
+  const rawProps = el.dataset.mistProps ?? "{}";
+  try {
+    return JSON.parse(rawProps);
+  } catch {
+    return {};
+  }
+}
+
+function mountIsland(el: HTMLElement): void {
+  const name = el.dataset.mistIsland;
+  if (!name) return;
+  const entry = registry.get(name);
+  if (!entry) return;
+  if (el.dataset.mistHydrated === "1") return;
+  el.dataset.mistHydrated = "1";
+
+  const props = readProps(el);
+  const state = JSON.parse(JSON.stringify(entry.def.state ?? {})) as Record<string, unknown>;
+  const scope = { ...props, ...state };
+  const inst: IslandInstance = { def: entry.def, props, state, scope, boundClasses: {}, textNodes: [], blockNodes: {} };
+  instances.set(el, inst);
+  applyInterpolate(el, scope, inst);
+  applyVariant(el, entry.def, scope);
+  applyBindings(el, inst, scope);
+  applyBlocks(el, inst, scope);
+  entry.def.mount(el, props, { state, setState: (partial) => setState(el, partial) });
+}
+
+/** 父组件把运行时 props 同步给已挂载的子实例（初始透传，非响应式） */
+export function update(root: HTMLElement, partial: Record<string, unknown>): void {
+  const inst = instances.get(root);
+  if (!inst) return;
+  inst.props = { ...inst.props, ...partial };
+  inst.scope = { ...inst.props, ...inst.state };
+  applyInterpolate(root, inst.scope, inst);
+  applyVariant(root, inst.def, inst.props);
+  applyBindings(root, inst, inst.scope);
+  applyBlocks(root, inst, inst.scope);
+}
+
+/** 合并内部状态并按最新作用域重跑文本插值（局部刷新，不重建 DOM）；原地合并保持 state 引用 */
+export function setState(root: HTMLElement, partial: Record<string, unknown>): void {
+  const inst = instances.get(root);
+  if (!inst) return;
+  Object.assign(inst.state, partial);
+  inst.scope = { ...inst.props, ...inst.state };
+  applyInterpolate(root, inst.scope, inst);
+  applyBindings(root, inst, inst.scope);
+  applyBlocks(root, inst, inst.scope);
+}
+
+export function hydrate(root: HTMLElement | Document = document): void {
+  const els = Array.from(root.querySelectorAll<HTMLElement>("[data-mist-island]"));
+  // 文档序子先父后：父 mount 时子实例已注册，父可通过 Mist.update 同步 props 给子
+  els.forEach(mountIsland);
+}
+
+declare global {
+  interface Window {
+    Mist: {
+      island: typeof island;
+      emit: typeof emit;
+      update: typeof update;
+      setState: typeof setState;
+      hydrate: typeof hydrate;
+    };
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.Mist = {
+    island,
+    emit,
+    update,
+    setState,
+    hydrate
+  };
+}
