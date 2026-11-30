@@ -549,14 +549,6 @@ export function generateIslandJs(ir: MistComponentIR, theme: ThemeManifest, base
 
   // 根元素属性/class 绑定统一由运行时 applyBindings 落地，不在此挂 root 属性
 
-  // 按同类子组件出现顺序定位子 root，把父 props 同步给子实例
-  const syncCode: string[] = [];
-  for (const b of childBindings) {
-    const varName = `__c_${b.child}_${b.index}`;
-    syncCode.push(`const ${varName} = root.querySelectorAll('[data-mist-island="${b.child}"]')[${b.index}];`);
-    syncCode.push(`if (${varName}) Mist.update(${varName}, { ${b.childProp}: props.${b.parentProp} });`);
-  }
-
   // 用户脚本原样输出：emit/setState 由 mount 内注入的同名局部别名解析。
   // 不再做全局正则替换——那会误伤 foo.emit()、字符串里的 "emit(" 和注释。
   const compiledScript = ir.script;
@@ -583,6 +575,9 @@ export function generateIslandJs(ir: MistComponentIR, theme: ThemeManifest, base
   const metaLines: string[] = [`emits: ${JSON.stringify(meta.emits)}`];
   if (Object.keys(stateInit).length) metaLines.push(`state: ${JSON.stringify(stateInit)}`);
   if (elementBindings.length) metaLines.push(`bindings: ${JSON.stringify(elementBindings)}`);
+  // 仅 island 子组件有运行时实例可下推；静态子组件 props 编译期已落地，不进绑定表
+  const islandChildBindings = childBindings.filter(b => childNames.includes(b.child));
+  if (islandChildBindings.length) metaLines.push(`childBindings: ${JSON.stringify(islandChildBindings)}`);
   if (structureBlocks.length) {
     const serializable = structureBlocks.map(({ el, ...b }) => b);
     metaLines.push(`blocks: ${JSON.stringify(serializable)}`);
@@ -600,7 +595,6 @@ export function generateIslandJs(ir: MistComponentIR, theme: ThemeManifest, base
     const setState = (partial) => Mist.setState(root, partial);
 ${compiledScript}
     ${eventAttachCode.join("\n    ")}
-    ${syncCode.join("\n    ")}
   }
 });
 `;

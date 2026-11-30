@@ -213,6 +213,14 @@ export interface StructureBlockDef {
   template: string;
 }
 
+/** 父 -> 子 props 绑定：子组件第 index 个实例的 childProp <- 父作用域 parentProp 表达式 */
+export interface ChildBinding {
+  child: string;
+  index: number;
+  childProp: string;
+  parentProp: string;
+}
+
 export interface IslandDef {
   emits: string[];
   baseClass?: string;
@@ -224,6 +232,8 @@ export interface IslandDef {
   bindings?: IslandBinding[];
   /** 运行时结构块（@if/@each）元信息 */
   blocks?: StructureBlockDef[];
+  /** 父 -> 子 props 绑定，刷新时由运行时求值父作用域并下推 */
+  childBindings?: ChildBinding[];
   mount(root: HTMLElement, props: Record<string, unknown>, ctx: MountCtx): void;
 }
 
@@ -442,6 +452,16 @@ function applyBlocks(root: HTMLElement, inst: IslandInstance, scope: Record<stri
   }
 }
 
+/** 按 childBindings 把父当前作用域求值后下推给子实例；子 update 内部会继续向孙级递归 */
+function pushChildren(root: HTMLElement, inst: IslandInstance, scope: Record<string, unknown>): void {
+  for (const b of inst.def.childBindings ?? []) {
+    const childEl = root.querySelectorAll<HTMLElement>(`[data-mist-island="${b.child}"]`)[b.index];
+    if (!childEl) continue;
+    const value = evalNode(b.parentProp, scope);
+    update(childEl, { [b.childProp]: value });
+  }
+}
+
 function readProps(el: HTMLElement): Record<string, unknown> {
   const rawProps = el.dataset.mistProps ?? "{}";
   try {
@@ -468,10 +488,11 @@ function mountIsland(el: HTMLElement): void {
   applyVariant(el, entry.def, scope);
   applyBindings(el, inst, scope);
   applyBlocks(el, inst, scope);
+  pushChildren(el, inst, scope);
   entry.def.mount(el, props, { state, setState: (partial) => setState(el, partial) });
 }
 
-/** 父组件把运行时 props 同步给已挂载的子实例（初始透传，非响应式） */
+/** 父组件把运行时 props 同步给已挂载的子实例；刷新后继续向子级下推 */
 export function update(root: HTMLElement, partial: Record<string, unknown>): void {
   const inst = instances.get(root);
   if (!inst) return;
@@ -481,6 +502,7 @@ export function update(root: HTMLElement, partial: Record<string, unknown>): voi
   applyVariant(root, inst.def, inst.props);
   applyBindings(root, inst, inst.scope);
   applyBlocks(root, inst, inst.scope);
+  pushChildren(root, inst, inst.scope);
 }
 
 /** 合并内部状态并按最新作用域重跑文本插值（局部刷新，不重建 DOM）；原地合并保持 state 引用 */
@@ -492,6 +514,7 @@ export function setState(root: HTMLElement, partial: Record<string, unknown>): v
   applyInterpolate(root, inst.scope, inst);
   applyBindings(root, inst, inst.scope);
   applyBlocks(root, inst, inst.scope);
+  pushChildren(root, inst, inst.scope);
 }
 
 export function hydrate(root: HTMLElement | Document = document): void {
