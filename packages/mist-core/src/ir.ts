@@ -19,6 +19,8 @@ export interface MetaBlock {
 export interface PropDef {
   type: string;
   defaultValue?: string;
+  /** 联合类型成员（type 为 "a" | "b" 时解析填充）；非联合为空 */
+  union?: string[];
 }
 
 export interface StyleBlock {

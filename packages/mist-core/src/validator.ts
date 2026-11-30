@@ -12,20 +12,42 @@ function collectEventHandlers(node: TemplateNode, handlers: Set<string>) {
   }
 }
 
-/** 收集 @if 条件变量、@each 列表变量与三元条件变量（each.item 为块级作用域，不计入） */
-function collectDirectiveVars(node: TemplateNode, vars: Set<string>) {
+/** 从表达式提取根标识符（路径首段），剔除 true/false/数字等字面量 */
+function exprRootVars(expr: string, out: Set<string>): void {
+  const re = /[A-Za-z_]\w*(?:\.\w*)*/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(expr)) !== null) {
+    const root = m[0].split(".")[0];
+    if (root === "true" || root === "false" || /^\d/.test(root)) continue;
+    out.add(root);
+  }
+}
+
+/** 收集 @if 条件、@each 列表与插值表达式引用的根变量；each.item 为块级作用域，不计入声明检查 */
+function collectDirectiveVars(node: TemplateNode, vars: Set<string>, locals: Set<string> = new Set()) {
   if (node.kind === "text") {
     if (node.expr) {
-      const tm = node.expr.match(/^(\w+)\s*\?/);
-      if (tm) vars.add(tm[1]);
+      const roots = new Set<string>();
+      exprRootVars(node.expr, roots);
+      for (const r of roots) if (!locals.has(r)) vars.add(r);
     }
     return;
   }
   const el = node as ElementNode;
-  if (el.if) vars.add(el.if);
-  if (el.each) vars.add(el.each.list);
-  for (const child of node.children) {
-    collectDirectiveVars(child, vars);
+  if (el.if) {
+    const roots = new Set<string>();
+    exprRootVars(el.if, roots);
+    for (const r of roots) if (!locals.has(r)) vars.add(r);
+  }
+  if (el.each) {
+    vars.add(el.each.list);
+    const childLocals = new Set(locals);
+    childLocals.add(el.each.item);
+    for (const child of el.children) collectDirectiveVars(child, vars, childLocals);
+    return;
+  }
+  for (const child of el.children) {
+    collectDirectiveVars(child, vars, locals);
   }
 }
 
@@ -40,15 +62,23 @@ export function collectWarnings(ir: MistComponentIR): string[] {
       }
     }
   }
-  // @if / @each 引用的变量应在 props 中声明
+  // @if / @each / 插值引用的变量应在 props 或 state 中声明
   if (ir.template) {
     const vars = new Set<string>();
     collectDirectiveVars(ir.template, vars);
-    const propNames = new Set(Object.keys(ir.meta.props));
+    const declared = new Set([...Object.keys(ir.meta.props), ...Object.keys(ir.meta.state)]);
     for (const v of vars) {
-      if (!propNames.has(v)) {
-        warnings.push(`[Mist Warn] ${ir.meta.name}: 指令引用变量 "${v}" 未在 props 中声明`);
+      if (!declared.has(v)) {
+        warnings.push(`[Mist Warn] ${ir.meta.name}: 模板引用变量 "${v}" 未在 props/state 中声明`);
       }
+    }
+  }
+  // 联合类型默认值应落在成员内；不合法仅告警，不中断编译
+  for (const [k, def] of Object.entries(ir.meta.props)) {
+    if (!def.union || def.defaultValue === undefined) continue;
+    const raw = def.defaultValue.trim().replace(/^["']|["']$/g, "");
+    if (!def.union.includes(raw)) {
+      warnings.push(`[Mist Warn] ${ir.meta.name}: prop "${k}" 默认值 "${raw}" 不在联合类型 [${def.union.join(", ")}] 内`);
     }
   }
   return warnings;

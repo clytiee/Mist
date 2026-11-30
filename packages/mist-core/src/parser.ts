@@ -113,7 +113,14 @@ function parsePropBlock(block: string | null): Record<string, PropDef> {
       defaultValue = rest.slice(eqIdx + 1).trim();
       rest = rest.slice(0, eqIdx).trim();
     }
-    out[key] = { type: rest, defaultValue };
+    let union: string[] | undefined;
+    if (rest.includes("|")) {
+      union = rest
+        .split("|")
+        .map(s => s.trim().replace(/^["']|["']$/g, ""))
+        .filter(Boolean);
+    }
+    out[key] = { type: rest, defaultValue, union };
   }
   return out;
 }
@@ -176,7 +183,7 @@ function parseTemplate(raw: string | null, importNames: Set<string>): TemplateNo
       };
       if (importNames.has(tag)) el.component = tag;
       for (const [attrName, attrVal] of Object.entries(attrs)) {
-        const interp = attrVal.match(/^\{\{\s*(\w+)\s*\}\}$/);
+        const interp = attrVal.match(/^\{\{\s*([\s\S]+?)\s*\}\}$/);
         if (attrName === "@if") {
           el.if = attrVal.trim();
           continue;
