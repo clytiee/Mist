@@ -231,6 +231,13 @@ interface IslandRegistryEntry {
   def: IslandDef;
 }
 
+/** @each 单个已挂载项：key、节点组与其作用域快照，供 diff 复用 */
+interface EachItem {
+  key: string;
+  nodes: Node[];
+  scope: Record<string, unknown>;
+}
+
 interface IslandInstance {
   def: IslandDef;
   props: Record<string, unknown>;
@@ -242,6 +249,8 @@ interface IslandInstance {
   textNodes: { node: Text; template: string }[];
   /** 各结构块当前已挂载的实例节点，按 blockIndex 记录，重建时先移除 */
   blockNodes: Record<number, Node[]>;
+  /** @each 块的 key -> 已挂载项缓存；命中 key 时复用旧节点，不销毁重建 */
+  blockItems: Record<number, Map<string, EachItem>>;
 }
 
 const registry = new Map<string, IslandRegistryEntry>();
@@ -347,16 +356,46 @@ function renderFragment(template: string, scope: Record<string, unknown>): Node[
   return Array.from(tpl.content.childNodes);
 }
 
-/** 按作用域重建结构块：@if 显隐、@each 列表全量重建（B1：项内绑定/事件/子组件暂不支持） */
+/** 收集节点组内全部文本节点（文档序），用于复用项之间一一对应回填 */
+function collectTextNodes(nodes: Node[]): Text[] {
+  const out: Text[] = [];
+  for (const n of nodes) {
+    const walker = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    let t: Text | null;
+    while ((t = walker.nextNode() as Text | null)) out.push(t);
+  }
+  return out;
+}
+
+/** 计算 @each 项的复用 key：优先 :key 表达式；原始值取自身；对象无 key 回退位置索引 */
+function itemKey(itemValue: unknown, block: StructureBlockDef, index: number, itemName: string): string {
+  if (block.key) {
+    const v = evalNode(block.key, { [itemName]: itemValue });
+    if (v != null) return String(v);
+  }
+  if (itemValue != null && typeof itemValue !== "object") return String(itemValue);
+  return `__idx_${index}`;
+}
+
+/** 复用旧节点组：按同模板文本节点位置，把新作用域下的文本回填到旧节点（保留旧 DOM 身份） */
+function refreshItemText(oldNodes: Node[], freshNodes: Node[]): void {
+  const oldText = collectTextNodes(oldNodes);
+  const freshText = collectTextNodes(freshNodes);
+  for (let i = 0; i < oldText.length; i++) {
+    if (freshText[i]) oldText[i].textContent = freshText[i].textContent;
+  }
+}
+
+/** 按作用域落地/刷新结构块：@if 显隐重建；@each 按 key diff 复用旧节点（B1：项内绑定/事件/子组件暂不支持） */
 function applyBlocks(root: HTMLElement, inst: IslandInstance, scope: Record<string, unknown>): void {
   for (const block of inst.def.blocks ?? []) {
     const anchor = root.querySelector<HTMLTemplateElement>(`template[data-mist-block="${block.index}"]`);
     if (!anchor || !anchor.parentNode) continue;
-    const old = inst.blockNodes[block.index] ?? [];
-    old.forEach(n => n.parentNode?.removeChild(n));
-    inst.blockNodes[block.index] = [];
 
     if (block.kind === "if") {
+      const old = inst.blockNodes[block.index] ?? [];
+      old.forEach(n => n.parentNode?.removeChild(n));
+      inst.blockNodes[block.index] = [];
       if (!truthy(evalNode(block.cond ?? "", scope))) continue;
       const nodes = renderFragment(block.template, scope);
       anchor.after(...nodes);
@@ -364,14 +403,42 @@ function applyBlocks(root: HTMLElement, inst: IslandInstance, scope: Record<stri
       continue;
     }
 
+    // @each：按 key diff。命中复用旧 DOM 节点并刷新文本；消失项移除；新增项渲染；按新顺序挪动
     const list = Array.isArray(scope[block.list ?? ""]) ? (scope[block.list ?? ""] as unknown[]) : [];
-    const nodes: Node[] = [];
-    for (const itemValue of list) {
-      const itemScope = { ...scope, [block.item ?? "item"]: itemValue };
-      nodes.push(...renderFragment(block.template, itemScope));
+    const itemName = block.item ?? "item";
+    const prevMap = inst.blockItems[block.index] ?? new Map<string, EachItem>();
+    const nextMap = new Map<string, EachItem>();
+    const ordered: EachItem[] = [];
+
+    list.forEach((itemValue, index) => {
+      const key = itemKey(itemValue, block, index, itemName);
+      const itemScope = { ...scope, [itemName]: itemValue };
+      const prev = prevMap.get(key);
+      let item: EachItem;
+      if (prev) {
+        prev.scope = itemScope;
+        refreshItemText(prev.nodes, renderFragment(block.template, itemScope));
+        item = prev;
+      } else {
+        item = { key, nodes: renderFragment(block.template, itemScope), scope: itemScope };
+      }
+      nextMap.set(key, item);
+      ordered.push(item);
+    });
+
+    for (const [k, oldItem] of prevMap) {
+      if (!nextMap.has(k)) oldItem.nodes.forEach(n => n.parentNode?.removeChild(n));
     }
-    anchor.after(...nodes);
-    inst.blockNodes[block.index] = nodes;
+
+    let cursor: ChildNode = anchor;
+    for (const item of ordered) {
+      cursor.after(...item.nodes);
+      const last = item.nodes[item.nodes.length - 1] as ChildNode | undefined;
+      if (last) cursor = last;
+    }
+
+    inst.blockItems[block.index] = nextMap;
+    inst.blockNodes[block.index] = ordered.flatMap(x => x.nodes);
   }
 }
 
@@ -395,7 +462,7 @@ function mountIsland(el: HTMLElement): void {
   const props = readProps(el);
   const state = JSON.parse(JSON.stringify(entry.def.state ?? {})) as Record<string, unknown>;
   const scope = { ...props, ...state };
-  const inst: IslandInstance = { def: entry.def, props, state, scope, boundClasses: {}, textNodes: [], blockNodes: {} };
+  const inst: IslandInstance = { def: entry.def, props, state, scope, boundClasses: {}, textNodes: [], blockNodes: {}, blockItems: {} };
   instances.set(el, inst);
   applyInterpolate(el, scope, inst);
   applyVariant(el, entry.def, scope);
